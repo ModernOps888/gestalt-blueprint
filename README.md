@@ -284,10 +284,11 @@ python export/<session_id>/main.py
 ## 10. License
 
 MIT License. Built for the future of human-AI cognitive collaboration.
+
 ---
 
 ## Infinity Tech Stack Ecosystem
 
-- **Systems Portfolio & Sovereign AI Architecture:** [https://infinitytechstack.uk/consulting](https://infinitytechstack.uk/consulting)
+- **Infinity Tech Stack Lab:** [https://infinitytechstack.uk](https://infinitytechstack.uk)
 - **Local LLM & GPU Cost Breakeven Calculator:** [https://infinitytechstack.uk/api-calculator](https://infinitytechstack.uk/api-calculator)
 - **Open Source AI Academy (Free):** [https://infinitytechstack.uk/opensource-academy](https://infinitytechstack.uk/opensource-academy)

@@ -287,8 +287,8 @@ MIT License. Built for the future of human-AI cognitive collaboration.
 
 ---
 
-## Infinity Tech Stack Ecosystem
+## Interactive Live Showcase & Infinity Tech Stack Ecosystem
 
-- **Infinity Tech Stack Lab:** [https://infinitytechstack.uk](https://infinitytechstack.uk)
+- **Gestalt Blueprint Interactive Live Showcase & VRAM Fit Simulator:** [https://infinitytechstack.uk/gestalt](https://infinitytechstack.uk/gestalt)
 - **Local LLM & GPU Cost Breakeven Calculator:** [https://infinitytechstack.uk/api-calculator](https://infinitytechstack.uk/api-calculator)
-- **Open Source AI Academy (Free):** [https://infinitytechstack.uk/opensource-academy](https://infinitytechstack.uk/opensource-academy)
+- **Companion Systems & Free Academy:** [HARNESS Engine](https://infinitytechstack.uk/harness) · [Open Source AI Academy](https://infinitytechstack.uk/opensource-academy)

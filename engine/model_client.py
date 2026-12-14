@@ -103,7 +103,8 @@ class ModelClient:
             for lm_host in lm_candidates:
                 try:
                     safe_lm_host = validate_endpoint_url(lm_host, allow_cloud=False)
-                    r = requests.get(f"{safe_lm_host}/v1/models", timeout=1.0, allow_redirects=False)
+                    lm_v1 = safe_lm_host if safe_lm_host.endswith("/v1") else f"{safe_lm_host}/v1"
+                    r = requests.get(f"{lm_v1}/models", timeout=1.0, allow_redirects=False)
                     if r.status_code == 200:
                         data = r.json()
                         models = [m.get("id") for m in data.get("data", []) if m.get("id")]
@@ -111,7 +112,7 @@ class ModelClient:
                         return {
                             "status": "connected",
                             "provider": "lmstudio",
-                            "endpoint": safe_lm_host,
+                            "endpoint": lm_v1,
                             "available_models": models,
                             "active_model": active_model,
                             "latency_ms": int(r.elapsed.total_seconds() * 1000),
@@ -127,7 +128,7 @@ class ModelClient:
             target_endpoint = "https://openrouter.ai/api/v1" if is_openrouter else "https://api.openai.com/v1"
             if cloud_key:
                 cloud_models = (
-                    ["deepseek/deepseek-v4-pro", "meta-llama/llama-4-maverick", "gpt-6.2-sol"]
+                    ["deepseek/deepseek-v4-pro", "meta-llama/llama-4-maverick", "openai/gpt-6.2-sol"]
                     if is_openrouter
                     else ["gpt-6.2-sol", "gpt-6-luna", "gpt-6.3-astra"]
                 )
@@ -528,7 +529,14 @@ class ModelClient:
             allow_cloud = provider in ["openai", "openrouter"]
             raw_base = health_info.get("endpoint", "http://localhost:1234")
             safe_base = validate_endpoint_url(raw_base, allow_cloud=allow_cloud)
-            url = f"{safe_base}/chat/completions" if not safe_base.endswith("/chat/completions") else safe_base
+            if safe_base.endswith("/v1/chat/completions"):
+                url = safe_base
+            elif safe_base.endswith("/v1"):
+                url = f"{safe_base}/chat/completions"
+            elif safe_base.endswith("/chat/completions"):
+                url = f"{safe_base[:-len('/chat/completions')]}/v1/chat/completions"
+            else:
+                url = f"{safe_base}/v1/chat/completions"
 
             headers = {"Content-Type": "application/json"}
             cloud_key = self.api_key or os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")

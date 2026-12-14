@@ -1,11 +1,11 @@
-# GESTALT v1.0.0 // Cognitive Topology & Socratic Blueprint Extractor
+# GESTALT v1.0.1 // Cognitive Topology & Socratic Blueprint Extractor
 
-[![Version](https://img.shields.io/badge/version-v1.0.0-06b6d4.svg)](#)
-[![Python](https://img.shields.io/badge/python-3.11+-3b82f6.svg)](#)
-[![FastAPI](https://img.shields.io/badge/framework-FastAPI-10b981.svg)](#)
-[![Local LLM](https://img.shields.io/badge/local_ai-Ollama%20%7C%20LM%20Studio-8b5cf6.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-35%2F35%20passed-10b981.svg)](#)
-[![License](https://img.shields.io/badge/license-MIT-f59e0b.svg)](#)
+[![Version](https://img.shields.io/badge/version-v1.0.1-06b6d4.svg)](https://github.com/ModernOps888/gestalt-blueprint/releases/tag/v1.0.1)
+[![Python](https://img.shields.io/badge/python-3.12+-3b82f6.svg)](https://www.python.org/downloads/)
+[![FastAPI](https://img.shields.io/badge/framework-FastAPI-10b981.svg)](https://fastapi.tiangolo.com/)
+[![Local LLM](https://img.shields.io/badge/local_ai-Ollama%20%7C%20LM%20Studio-8b5cf6.svg)](#8-quickstart-guide)
+[![Tests](https://img.shields.io/badge/tests-37%2F37%20passed-10b981.svg)](https://github.com/ModernOps888/gestalt-blueprint/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-f59e0b.svg)](LICENSE)
 
 > **Overcoming the Serialization Bottleneck in Human-AI Interaction.**  
 > Stop stuffing multi-dimensional mental blueprints through the 40-bit/second straw of text prompts. Extract topologies, resolve high-entropy architectural forks in 1 click, and synthesize runnable code, DevOps IaC, STRIDE threat models, and FinOps contracts.
@@ -222,7 +222,7 @@ Gestalt is engineered with defensive principles to guarantee secure local execut
 ## 8. Quickstart Guide
 
 ### Prerequisites
-* Python 3.10+
+* Python 3.12+
 * (Optional) [Ollama](https://ollama.ai) or [LM Studio](https://lmstudio.ai) for local LLM inference. Zero API keys required.
 
 ### Installation
@@ -246,7 +246,7 @@ Open your browser to: **`http://127.0.0.1:8000`**
 ```bash
 python -m pytest -v
 ```
-Executes 35 automated unit, integration, security, stress, and idempotency tests validating live host detection, cross-platform mocking (Linux ROCm, multi-GPU rigs, macOS Metal), model fit evaluations, SSRF and security header guardrails, dynamic eccentric raw prompt projections, rapid concurrent clicks, and sprawl prevention.
+Executes 37 automated unit, integration, security, stress, and idempotency tests validating live host detection, cross-platform mocking (Linux ROCm, multi-GPU rigs, macOS Metal), model fit evaluations, SSRF and security header guardrails, dynamic eccentric raw prompt projections, rapid concurrent clicks, and sprawl prevention.
 
 ### Exporting Full Project Scaffolding
 Click **"Export All IT Deliverables to Disk"** inside the app. It writes all files to `export/<session_id>/`:

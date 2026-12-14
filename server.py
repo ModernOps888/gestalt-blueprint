@@ -24,7 +24,7 @@ from engine.model_client import ALLOWED_PROVIDERS, validate_endpoint_url
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("gestalt.server")
 
-app = FastAPI(title="Gestalt Cognitive Blueprint Extractor", version="1.0.0")
+app = FastAPI(title="Gestalt Cognitive Blueprint Extractor", version="1.0.1")
 
 # Security: Restrict CORS to loopback origins to prevent cross-site request forgery
 ALLOWED_ORIGINS = [

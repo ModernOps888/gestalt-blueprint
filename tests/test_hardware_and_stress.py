@@ -608,3 +608,39 @@ class TestSecurityAndValidation:
             assert "gpt-4o-mini" not in health["available_models"]
             assert any(m.startswith("gpt-6") for m in health["available_models"])
 
+    def test_openrouter_cloud_models_have_provider_prefix(self):
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-or-key"}, clear=False):
+            client = ModelClient(provider="openrouter")
+            health = client.check_health()
+            assert health["status"] == "connected"
+            assert health["provider"] == "openrouter"
+            assert len(health["available_models"]) > 0
+            assert all("/" in m for m in health["available_models"])
+
+    def test_lmstudio_completion_url_targets_v1_chat_completions(self):
+        client = ModelClient(provider="lmstudio", endpoint="http://127.0.0.1:1234", model_name="local-qwen")
+        mock_get_resp = MagicMock(status_code=200)
+        mock_get_resp.json.return_value = {"data": [{"id": "local-qwen"}]}
+        mock_get_resp.elapsed.total_seconds.return_value = 0.01
+
+        mock_post_resp = MagicMock(status_code=200)
+        mock_post_resp.json.return_value = {"choices": [{"message": {"content": '{"title": "ok"}'}}]}
+
+        with patch("engine.model_client.requests.get", return_value=mock_get_resp) as mock_get:
+            health = client.check_health()
+            assert health["provider"] == "lmstudio"
+            assert health["endpoint"].endswith("/v1")
+            assert mock_get.call_args[0][0] == "http://127.0.0.1:1234/v1/models"
+
+        with patch("engine.model_client.requests.post", return_value=mock_post_resp) as mock_post:
+            result = client._dispatch_llm_request(
+                "sys",
+                "usr",
+                {"provider": "lmstudio", "endpoint": "http://127.0.0.1:1234", "active_model": "local-qwen"},
+            )
+            assert result == '{"title": "ok"}'
+            called_url = mock_post.call_args[0][0]
+            assert called_url.endswith("/v1/chat/completions")
+            assert called_url == "http://127.0.0.1:1234/v1/chat/completions"
+
+

@@ -1,10 +1,10 @@
-# GESTALT // Cognitive Topology & Socratic Blueprint Extractor
+# GESTALT v1.0.0 // Cognitive Topology & Socratic Blueprint Extractor
 
-[![Status](https://img.shields.io/badge/status-production_grade-06b6d4.svg)](#)
+[![Version](https://img.shields.io/badge/version-v1.0.0-06b6d4.svg)](#)
 [![Python](https://img.shields.io/badge/python-3.11+-3b82f6.svg)](#)
 [![FastAPI](https://img.shields.io/badge/framework-FastAPI-10b981.svg)](#)
 [![Local LLM](https://img.shields.io/badge/local_ai-Ollama%20%7C%20LM%20Studio-8b5cf6.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-27%2F27%20passed-10b981.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-35%2F35%20passed-10b981.svg)](#)
 [![License](https://img.shields.io/badge/license-MIT-f59e0b.svg)](#)
 
 > **Overcoming the Serialization Bottleneck in Human-AI Interaction.**  
@@ -107,9 +107,9 @@ graph TD
 
 ---
 
-## 3. Major Platform Upgrades & Hardening
+## 3. Platform Upgrades & Hardening
 
-The platform has undergone a comprehensive engineering overhaul addressing topology sprawl, visual duplication, UI freezing, markdown table rendering, and local LLM unblocking:
+Recent engineering updates address topology sprawl, visual duplication, UI locking, markdown table rendering, and local LLM threadpool offloading:
 
 ### 1. Sprawl Prevention & Strict Node Budget
 * **Hard Component Limit**: Architectures are capped at 8 nodes total (`MAX_NODES = 8`).
@@ -210,11 +210,12 @@ Gestalt is engineered with defensive principles to guarantee secure local execut
 
 | Threat Vector | Mitigation Strategy Implemented |
 | :--- | :--- |
-| **Cross-Site Request Forgery (CSRF / Rebinding)** | CORS is strictly restricted to loopback origins (`localhost:8000`, `127.0.0.1:8000`). Public website scripts cannot query local APIs. |
+| **Cross-Site Request Forgery (CSRF / Rebinding)** | CORS is strictly restricted to loopback origins (`localhost:8000`, `127.0.0.1:8000`) with `allow_credentials=False`. Public website scripts cannot query local APIs. |
+| **Security Headers** | Responses enforce `Content-Security-Policy` (`script-src 'self'`, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy`. |
 | **Path Traversal Attacks** | Session IDs and export file paths are sanitized via regex (`^[a-zA-Z0-9_\-]+$`) and strictly verified using `Path.is_relative_to()`. |
-| **Server-Side Request Forgery (SSRF)** | Local model endpoints are validated against URL schemes and restricted to local loopback hosts (`127.0.0.1`, `localhost`). |
-| **Arbitrary Code Execution in Synthesis** | Synthesized code uses `json.dumps()` escaping and alphanumeric identifier sanitization to prevent AST/code injection into scaffolding. |
-| **DOM XSS Injection** | User-controlled seed fragments and notes are HTML-entity escaped before DOM insertion. |
+| **Server-Side Request Forgery (SSRF)** | Local model endpoints are validated against URL schemes, reject embedded credentials, disable HTTP redirects, and restrict hosts to loopback (`127.0.0.1`, `localhost`, `::1`) or explicit cloud HTTPS allowlists. |
+| **Arbitrary Code Execution in Synthesis** | Synthesized code uses `json.dumps()` escaping, comment sanitization, and safe identifier normalization to prevent AST/code injection into scaffolding. |
+| **DOM XSS Injection** | User-controlled seed fragments, model names, notes, and markdown blocks are HTML-entity escaped before DOM insertion, with delegated event handlers instead of inline `onclick`. |
 
 ---
 
@@ -231,7 +232,7 @@ git clone https://github.com/ModernOps888/gestalt-blueprint.git
 cd gestalt-blueprint
 
 # Install dependencies
-pip install fastapi uvicorn pydantic requests pytest pytest-asyncio httpx
+pip install -r requirements.txt
 ```
 
 ### Running the Studio
@@ -243,9 +244,9 @@ Open your browser to: **`http://127.0.0.1:8000`**
 
 ### Running the Test & Stress Suite
 ```bash
-pytest
+python -m pytest -v
 ```
-Executes 27 automated unit, integration, stress, and idempotency tests validating live host detection, cross-platform mocking (Linux ROCm, multi-GPU rigs, macOS Metal), model fit evaluations, dynamic eccentric raw prompt projections, rapid concurrent clicks, and sprawl prevention.
+Executes 35 automated unit, integration, security, stress, and idempotency tests validating live host detection, cross-platform mocking (Linux ROCm, multi-GPU rigs, macOS Metal), model fit evaluations, SSRF and security header guardrails, dynamic eccentric raw prompt projections, rapid concurrent clicks, and sprawl prevention.
 
 ### Exporting Full Project Scaffolding
 Click **"Export All IT Deliverables to Disk"** inside the app. It writes all files to `export/<session_id>/`:

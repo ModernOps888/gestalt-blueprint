@@ -179,7 +179,7 @@ function setupEventListeners() {
     panX = 0;
     panY = 0;
     if (currentState && currentState.nodes) {
-      applyLayout(currentState.nodes);
+      applyLayout(currentState.nodes, true);
     }
   });
 
@@ -251,6 +251,29 @@ function setupEventListeners() {
   if (btnCloseHistory) {
     btnCloseHistory.addEventListener('click', () => historyModal.classList.add('hidden'));
   }
+
+  // Delegated handlers to avoid inline onclick XSS vectors and stay CSP-compliant
+  const historyListEl = document.getElementById('history-items-list');
+  if (historyListEl) {
+    historyListEl.addEventListener('click', (e) => {
+      const openBtn = e.target.closest('[data-action="open-session"]');
+      if (openBtn && openBtn.dataset.sessionId) {
+        loadSession(openBtn.dataset.sessionId);
+        return;
+      }
+      const delBtn = e.target.closest('[data-action="delete-session"]');
+      if (delBtn && delBtn.dataset.sessionId) {
+        deleteSession(delBtn.dataset.sessionId);
+      }
+    });
+  }
+
+  probesContainer.addEventListener('click', (e) => {
+    const optBtn = e.target.closest('.probe-option-btn');
+    if (optBtn && optBtn.dataset.probeId && optBtn.dataset.optionId) {
+      resolveProbe({ currentTarget: optBtn }, optBtn.dataset.probeId, optBtn.dataset.optionId);
+    }
+  });
 
   // Settings Modal
   const modal = document.getElementById('settings-modal');
@@ -346,7 +369,8 @@ async function submitCustomNode() {
   const label = document.getElementById('new-node-label').value.trim();
   const tier = document.getElementById('new-node-tier').value;
   const state_type = document.getElementById('new-node-state').value;
-  const latency_ms = parseInt(document.getElementById('new-node-latency').value) || 20;
+  const rawLatency = parseInt(document.getElementById('new-node-latency').value, 10);
+  const latency_ms = Number.isFinite(rawLatency) && rawLatency >= 0 ? rawLatency : 20;
   const description = document.getElementById('new-node-desc').value.trim();
 
   if (!id || !label) {
@@ -368,6 +392,9 @@ async function submitCustomNode() {
       throw new Error(err.detail || 'Failed to add node');
     }
     const updatedState = await res.json();
+    document.getElementById('new-node-id').value = '';
+    document.getElementById('new-node-label').value = '';
+    document.getElementById('new-node-desc').value = '';
     document.getElementById('add-node-modal').classList.add('hidden');
     updateState(updatedState);
     await fetchDeliverables(updatedState.session_id);
@@ -429,8 +456,8 @@ async function openHistoryModal() {
           </div>
         </div>
         <div class="history-actions">
-          <button class="btn btn-sm btn-primary" onclick="loadSession('${s.session_id}')">Open</button>
-          <button class="btn-danger-sm" onclick="deleteSession('${s.session_id}')">Delete</button>
+          <button class="btn btn-sm btn-primary" data-action="open-session" data-session-id="${escapeHtml(s.session_id)}">Open</button>
+          <button class="btn-danger-sm" data-action="delete-session" data-session-id="${escapeHtml(s.session_id)}">Delete</button>
         </div>
       </div>
     `).join('');
@@ -468,6 +495,7 @@ window.deleteSession = async function(sessionId) {
 async function checkEngineStatus() {
   try {
     const res = await fetch('/api/status');
+    if (!res.ok) throw new Error('Status check failed');
     const data = await res.json();
     const dotEl = document.querySelector('.status-dot');
 
@@ -485,9 +513,10 @@ async function checkEngineStatus() {
     // Populate model select in settings modal
     const modelSelect = document.getElementById('setting-model-select');
     if (modelSelect && data.available_models && data.available_models.length > 0) {
-      modelSelect.innerHTML = data.available_models.map(m =>
-        `<option value="${m}" ${m === data.active_model ? 'selected' : ''}>${m} (Local)</option>`
-      ).join('');
+      modelSelect.innerHTML = data.available_models.map(m => {
+        const safeM = escapeHtml(m);
+        return `<option value="${safeM}" ${m === data.active_model ? 'selected' : ''}>${safeM} (Local)</option>`;
+      }).join('');
     }
 
     const customModelInput = document.getElementById('setting-model');
@@ -634,6 +663,15 @@ function updateState(state) {
   }
 
   applyLayout(state.nodes);
+  if (selectedNode) {
+    const stillExists = state.nodes.find(n => n.id === selectedNode.id);
+    if (stillExists) {
+      selectedNode = stillExists;
+    } else {
+      selectedNode = null;
+      nodeInspector.classList.add('hidden');
+    }
+  }
   initParticles(state);
   renderProbes(state.active_probes);
   renderDecisions(state.resolved_decisions);
@@ -647,7 +685,7 @@ function renderProbes(probes) {
       <div class="empty-state">
         <p>✓ All primary architectural forks resolved!</p>
         <p style="font-size:0.7rem; margin-top:6px; color: var(--accent-emerald);">
-          Blueprint crystallized at ${currentState.convergence_pct}% convergence. Ready for code generation.
+          Blueprint crystallized at ${escapeHtml(currentState.convergence_pct)}% convergence. Ready for code generation.
         </p>
       </div>
     `;
@@ -655,14 +693,14 @@ function renderProbes(probes) {
   }
 
   probesContainer.innerHTML = probes.map(p => `
-    <div class="probe-card" data-probe-id="${p.id}">
+    <div class="probe-card" data-probe-id="${escapeHtml(p.id)}">
       <div class="probe-dim">${escapeHtml(p.dimension)}</div>
       <div class="probe-question">${escapeHtml(p.question)}</div>
       <div class="probe-tension">" ${escapeHtml(p.cognitive_tension)} "</div>
 
       <div class="probe-options">
         ${p.options.map(opt => `
-          <button class="probe-option-btn" onclick="resolveProbe(event, '${p.id}', '${opt.id}')">
+          <button class="probe-option-btn" data-probe-id="${escapeHtml(p.id)}" data-option-id="${escapeHtml(opt.id)}">
             <div class="opt-title">
               <span>${escapeHtml(opt.label)}</span>
               <span style="font-size:0.75rem; color:var(--accent-blue);">Select ➔</span>
@@ -674,7 +712,7 @@ function renderProbes(probes) {
       </div>
 
       <div class="probe-note-wrap" style="margin-top: 10px;">
-        <input type="text" id="note-${p.id}" class="form-input" style="font-size: 0.75rem; padding: 6px 10px; background: rgba(15, 23, 42, 0.6);" placeholder="Optional custom note/constraint (e.g. 'must support sub-zero permafrost')...">
+        <input type="text" class="form-input probe-note-input" data-note-for="${escapeHtml(p.id)}" style="font-size: 0.75rem; padding: 6px 10px; background: rgba(15, 23, 42, 0.6);" placeholder="Optional custom note/constraint (e.g. 'must support sub-zero permafrost')...">
       </div>
     </div>
   `).join('');
@@ -686,7 +724,7 @@ window.resolveProbe = async function(evt, probeId, optionId) {
   if (!acquireActionLock('resolveProbe')) return;
 
   const clickedBtn = evt ? evt.currentTarget : null;
-  const probeCard = clickedBtn ? clickedBtn.closest('.probe-card') : document.querySelector(`[data-probe-id="${probeId}"]`);
+  const probeCard = clickedBtn ? clickedBtn.closest('.probe-card') : null;
 
   // Disable all options in this probe card immediately to prevent multi-click jitter
   if (probeCard) {
@@ -703,7 +741,7 @@ window.resolveProbe = async function(evt, probeId, optionId) {
     });
   }
 
-  const noteInput = document.getElementById(`note-${probeId}`);
+  const noteInput = probeCard ? probeCard.querySelector('.probe-note-input') : null;
   const customNote = noteInput ? noteInput.value.trim() : null;
 
   const controller = new AbortController();
@@ -831,8 +869,7 @@ function renderActiveDevops() {
   }
 }
 
-// Markdown formatter with table rendering
-// Markdown formatter with table rendering and list block styling
+// Markdown formatter with strict HTML escaping before inline markup formatting
 function renderMarkdownSimple(md) {
   if (!md) return '';
 
@@ -847,7 +884,7 @@ function renderMarkdownSimple(md) {
     if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
       if (trimmed.includes(':---')) continue;
       const cells = trimmed.split('|').slice(1, -1).map(c => c.trim());
-      const isHeader = cells.some(c => c === 'Component ID' || c === 'Threat Category' || c === 'Resource Dimension' || c === 'Dimension');
+      const isHeader = cells.some(c => c === 'Component ID' || c === 'Threat Category' || c === 'Resource Dimension' || c === 'Dimension' || c === 'Infrastructure Layer');
       const tag = isHeader ? 'th' : 'td';
       const row = '<tr>' + cells.map(c => `<${tag}>${escapeHtml(c)}</${tag}>`).join('') + '</tr>';
       if (!inTable) {
@@ -860,7 +897,7 @@ function renderMarkdownSimple(md) {
         out.push('</tbody></table></div>');
         inTable = false;
       }
-      out.push(rawLine);
+      out.push(escapeHtml(rawLine));
     }
   }
   if (inTable) {
@@ -873,7 +910,7 @@ function renderMarkdownSimple(md) {
     .replace(/^# (.*$)/gim, '<h2 style="font-size:1.1rem; color:#fff; margin-top:12px; margin-bottom:6px;">$1</h2>')
     .replace(/^## (.*$)/gim, '<h3 style="font-size:0.95rem; color:var(--accent-blue); margin-top:16px; margin-bottom:8px;">$1</h3>')
     .replace(/^### (.*$)/gim, '<h4 style="font-size:0.85rem; color:#fff; margin-top:12px; margin-bottom:6px;">$1</h4>')
-    .replace(/^> (.*$)/gim, '<blockquote style="border-left:2px solid var(--accent-emerald); padding-left:10px; color:var(--text-muted); font-size:0.75rem; margin:8px 0;">$1</blockquote>')
+    .replace(/^&gt; (.*$)/gim, '<blockquote style="border-left:2px solid var(--accent-emerald); padding-left:10px; color:var(--text-muted); font-size:0.75rem; margin:8px 0;">$1</blockquote>')
     .replace(/^(\d+)\.\s+(.*$)/gim, '<div class="md-list-item"><span class="md-list-num">$1.</span> <span class="md-list-text">$2</span></div>')
     .replace(/^-\s+(.*$)/gim, '<div class="md-list-item"><span class="md-list-bullet">•</span> <span class="md-list-text">$1</span></div>')
     .replace(/\*\*(.*?)\*\*/gim, '<strong>$1</strong>')
@@ -902,6 +939,9 @@ async function exportProject() {
       body: JSON.stringify({ session_id: currentState.session_id })
     });
     const result = await res.json();
+    if (!res.ok) {
+      throw new Error(result.detail || 'Export failed');
+    }
     alert(`✓ Full IT Deliverables Successfully Exported!\n\nPath: ${result.exported_path}\nFiles:\n• ${result.files.join('\n• ')}\n\nIncludes Python, TypeScript, Go, Docker, STRIDE Threat Model, Pytest Suite, and FinOps SLA contracts!`);
   } catch (err) {
     alert('Export failed: ' + err.message);
@@ -943,10 +983,11 @@ function initCanvas() {
     if (!currentState || !currentState.nodes) return;
 
     let clickedNode = null;
-    for (let n of currentState.nodes) {
-      const dx = mouseX - n.x;
-      const dy = mouseY - n.y;
-      if (Math.sqrt(dx * dx + dy * dy) < 45) {
+    for (let i = currentState.nodes.length - 1; i >= 0; i--) {
+      const n = currentState.nodes[i];
+      const dx = Math.abs(mouseX - n.x);
+      const dy = Math.abs(mouseY - n.y);
+      if (dx <= 80 && dy <= 32) {
         clickedNode = n;
         break;
       }
@@ -996,20 +1037,25 @@ function selectNode(node) {
   inspectTier.style.background = TIER_COLORS[node.tier] || '#3b82f6';
   inspectLabel.innerText = node.label;
   inspectState.innerText = node.state_type;
-  inspectLatency.innerText = `~${node.latency_ms}ms`;
+  inspectLatency.innerText = `~${node.latency_ms ?? 0}ms`;
   inspectDesc.innerText = node.description || 'No additional details.';
   nodeInspector.classList.remove('hidden');
 }
 
-function applyLayout(nodes) {
+function applyLayout(nodes, forceReset = false) {
   const W = canvas.width || 800;
   const H = canvas.height || 600;
 
-  // Preserve positions of existing nodes if available
-  if (currentState && currentState.nodes) {
+  if (forceReset) {
+    nodes.forEach(n => {
+      n.x = null;
+      n.y = null;
+    });
+  } else if (currentState && currentState.nodes) {
+    // Preserve positions of existing nodes if available
     const existingCoords = {};
     currentState.nodes.forEach(n => {
-      if (n.x !== undefined && n.y !== undefined) {
+      if (n.x !== undefined && n.y !== undefined && n.x !== null && n.y !== null) {
         existingCoords[n.id] = { x: n.x, y: n.y };
       }
     });
@@ -1022,13 +1068,13 @@ function applyLayout(nodes) {
   }
 
   const tierLevels = {
-    presentation: 0.15,
-    edge: 0.20,
-    gateway: 0.35,
-    compute: 0.55,
-    state: 0.75,
-    storage: 0.88,
-    security: 0.55
+    presentation: 0.14,
+    edge: 0.22,
+    gateway: 0.32,
+    security: 0.45,
+    compute: 0.59,
+    state: 0.74,
+    storage: 0.88
   };
 
   const tierGroups = {};
@@ -1133,19 +1179,21 @@ function drawGrid() {
   ctx.strokeStyle = 'rgba(30, 41, 59, 0.4)';
   ctx.lineWidth = 1;
   const step = 40;
-  const W = (canvas.width / zoomLevel) * 2;
-  const H = (canvas.height / zoomLevel) * 2;
+  const minX = Math.floor((-panX / zoomLevel) / step) * step - step;
+  const maxX = Math.ceil(((canvas.width - panX) / zoomLevel) / step) * step + step;
+  const minY = Math.floor((-panY / zoomLevel) / step) * step - step;
+  const maxY = Math.ceil(((canvas.height - panY) / zoomLevel) / step) * step + step;
 
-  for (let x = -W; x < W * 2; x += step) {
+  for (let x = minX; x <= maxX; x += step) {
     ctx.beginPath();
-    ctx.moveTo(x, -H);
-    ctx.lineTo(x, H * 2);
+    ctx.moveTo(x, minY);
+    ctx.lineTo(x, maxY);
     ctx.stroke();
   }
-  for (let y = -H; y < H * 2; y += step) {
+  for (let y = minY; y <= maxY; y += step) {
     ctx.beginPath();
-    ctx.moveTo(-W, y);
-    ctx.lineTo(W * 2, y);
+    ctx.moveTo(minX, y);
+    ctx.lineTo(maxX, y);
     ctx.stroke();
   }
 }
@@ -1218,7 +1266,7 @@ function drawNode(node, isSelected) {
   ctx.fillStyle = '#94a3b8';
   ctx.font = '8px Fira Code';
   ctx.textAlign = 'right';
-  ctx.fillText(`${node.latency_ms}ms`, x + width - 14, y + 20);
+  ctx.fillText(`${node.latency_ms ?? 0}ms`, x + width - 14, y + 20);
 
   ctx.fillStyle = '#ffffff';
   ctx.font = '600 11px Plus Jakarta Sans';

@@ -7,17 +7,19 @@ import os
 import re
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Optional, Dict, Any
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
 from engine import BlueprintState, ModelClient, BlueprintSynthesizer, Node, Edge, Invariant, HardwareSpecProfiler
+from engine.model_client import ALLOWED_PROVIDERS, validate_endpoint_url
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("gestalt.server")
@@ -35,10 +37,33 @@ ALLOWED_ORIGINS = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type", "Authorization"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' data: blob:; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'; "
+        "frame-ancestors 'none'"
+    )
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    return response
+
 
 # Persistent session store & export directory
 BASE_DIR = Path(__file__).parent.resolve()
@@ -48,7 +73,16 @@ SESSIONS_DIR.mkdir(exist_ok=True)
 EXPORT_DIR.mkdir(exist_ok=True)
 
 sessions: Dict[str, BlueprintState] = {}
+_session_locks: Dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
 model_client = ModelClient()
+
+
+def _get_session_lock(session_id: str) -> threading.Lock:
+    with _locks_guard:
+        if session_id not in _session_locks:
+            _session_locks[session_id] = threading.Lock()
+        return _session_locks[session_id]
 
 def _sanitize_session_id(session_id: str) -> str:
     """Enforces strict alphanumeric session IDs to prevent path traversal."""
@@ -80,37 +114,51 @@ STATIC_DIR = BASE_DIR / "static"
 STATIC_DIR.mkdir(exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+ALLOWED_TIERS = {"edge", "gateway", "compute", "state", "storage", "security", "presentation"}
+ALLOWED_STATE_TYPES = {"stateless", "in-memory", "persistent", "crdt", "append-only"}
+
+
+def _validate_provider(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return v
+    if v not in ALLOWED_PROVIDERS:
+        raise ValueError(f"Unsupported provider. Must be one of: {', '.join(sorted(ALLOWED_PROVIDERS))}")
+    return v
+
+
+def _validate_endpoint(v: Optional[str]) -> Optional[str]:
+    if not v:
+        return v
+    return validate_endpoint_url(v, allow_cloud=True)
+
+
 class ProjectRequest(BaseModel):
     seed: str = Field(..., max_length=1000)
     provider: Optional[str] = None
     endpoint: Optional[str] = None
-    model: Optional[str] = None
+    model: Optional[str] = Field(None, max_length=128)
+
+    @field_validator("provider")
+    @classmethod
+    def check_provider(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_provider(v)
 
     @field_validator("endpoint")
     @classmethod
     def validate_endpoint(cls, v: Optional[str]) -> Optional[str]:
-        if not v:
-            return v
-        parsed = urlparse(v)
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError("Endpoint must use http or https scheme.")
-        # Restrict to local loopback by default to eliminate remote SSRF risks
-        allowed_hosts = {"localhost", "127.0.0.1", "::1"}
-        if parsed.hostname not in allowed_hosts and not parsed.hostname.endswith(".local"):
-            logger.warning(f"Connecting to non-local endpoint: {parsed.hostname}")
-        return v
+        return _validate_endpoint(v)
 
 class ProbeResolveRequest(BaseModel):
-    session_id: str
-    probe_id: str
-    option_id: str
+    session_id: str = Field(..., max_length=64)
+    probe_id: str = Field(..., max_length=128)
+    option_id: str = Field(..., max_length=128)
     custom_note: Optional[str] = Field(None, max_length=500)
 
 class SynthesizeRequest(BaseModel):
-    session_id: str
+    session_id: str = Field(..., max_length=64)
 
 class ExportRequest(BaseModel):
-    session_id: str
+    session_id: str = Field(..., max_length=64)
     output_directory: Optional[str] = None
 
 @app.get("/")
@@ -142,8 +190,18 @@ def get_hardware_profile():
 class SettingsRequest(BaseModel):
     provider: Optional[str] = "auto"
     endpoint: Optional[str] = "http://localhost:11434"
-    model: Optional[str] = "llama3.2:latest"
-    api_key: Optional[str] = None
+    model: Optional[str] = Field("llama3.2:latest", max_length=128)
+    api_key: Optional[str] = Field(None, max_length=512)
+
+    @field_validator("provider")
+    @classmethod
+    def check_provider(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_provider(v)
+
+    @field_validator("endpoint")
+    @classmethod
+    def check_endpoint(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_endpoint(v)
 
 @app.post("/api/settings")
 def update_settings(req: SettingsRequest):
@@ -182,12 +240,13 @@ def list_sessions():
 def delete_session(session_id: str):
     """Deletes a session from memory and disk safely."""
     safe_id = _sanitize_session_id(session_id)
-    if safe_id in sessions:
-        del sessions[safe_id]
-    
-    file_path = (SESSIONS_DIR / f"{safe_id}.json").resolve()
-    if file_path.exists() and file_path.is_relative_to(SESSIONS_DIR):
-        file_path.unlink()
+    with _get_session_lock(safe_id):
+        if safe_id in sessions:
+            del sessions[safe_id]
+
+        file_path = (SESSIONS_DIR / f"{safe_id}.json").resolve()
+        if file_path.exists() and file_path.is_relative_to(SESSIONS_DIR):
+            file_path.unlink()
     return {"status": "deleted", "session_id": safe_id}
 
 @app.post("/api/project")
@@ -219,26 +278,27 @@ def get_session(session_id: str):
 def resolve_probe(req: ProbeResolveRequest):
     """Resolves an architectural fork and updates the topology."""
     safe_id = _sanitize_session_id(req.session_id)
-    if safe_id not in sessions:
-        raise HTTPException(status_code=404, detail="Session not found.")
-    
-    current_state = sessions[safe_id]
+    with _get_session_lock(safe_id):
+        if safe_id not in sessions:
+            raise HTTPException(status_code=404, detail="Session not found.")
 
-    # Server-side idempotency guard against multi-clicks
-    probe_exists = any(p.id == req.probe_id or p.dimension == req.probe_id for p in current_state.active_probes)
-    if not probe_exists:
-        # Probe already resolved by a prior in-flight click; return current state cleanly
-        return current_state.model_dump()
+        current_state = sessions[safe_id]
 
-    updated_state = model_client.resolve_probe_step(
-        current_state=current_state,
-        probe_id=req.probe_id,
-        option_id=req.option_id,
-        custom_note=req.custom_note
-    )
-    sessions[safe_id] = updated_state
-    _save_session_to_disk(updated_state)
-    return updated_state.model_dump()
+        # Server-side idempotency guard against multi-clicks
+        probe_exists = any(p.id == req.probe_id or p.dimension == req.probe_id for p in current_state.active_probes)
+        if not probe_exists:
+            # Probe already resolved by a prior in-flight click; return current state cleanly
+            return current_state.model_dump()
+
+        updated_state = model_client.resolve_probe_step(
+            current_state=current_state,
+            probe_id=req.probe_id,
+            option_id=req.option_id,
+            custom_note=req.custom_note
+        )
+        sessions[safe_id] = updated_state
+        _save_session_to_disk(updated_state)
+        return updated_state.model_dump()
 
 @app.post("/api/synthesize")
 def synthesize_blueprint(req: SynthesizeRequest):
@@ -257,68 +317,84 @@ def synthesize_blueprint(req: SynthesizeRequest):
     }
 
 class CustomNodeRequest(BaseModel):
-    session_id: str
-    id: str = Field(..., max_length=50)
-    label: str = Field(..., max_length=80)
+    session_id: str = Field(..., max_length=64)
+    id: str = Field(..., min_length=1, max_length=50)
+    label: str = Field(..., min_length=1, max_length=80)
     tier: str = "compute"
     state_type: str = "stateless"
-    latency_ms: int = 20
+    latency_ms: int = Field(20, ge=0, le=60000)
     description: str = Field("", max_length=300)
 
+    @field_validator("tier")
+    @classmethod
+    def check_tier(cls, v: str) -> str:
+        if v not in ALLOWED_TIERS:
+            raise ValueError(f"Invalid tier. Must be one of: {', '.join(sorted(ALLOWED_TIERS))}")
+        return v
+
+    @field_validator("state_type")
+    @classmethod
+    def check_state_type(cls, v: str) -> str:
+        if v not in ALLOWED_STATE_TYPES:
+            raise ValueError(f"Invalid state_type. Must be one of: {', '.join(sorted(ALLOWED_STATE_TYPES))}")
+        return v
+
 class CustomEdgeRequest(BaseModel):
-    session_id: str
-    source: str
-    target: str
-    protocol: str = "sync-rpc"
+    session_id: str = Field(..., max_length=64)
+    source: str = Field(..., min_length=1, max_length=64)
+    target: str = Field(..., min_length=1, max_length=64)
+    protocol: str = Field("sync-rpc", max_length=32)
     label: str = Field("", max_length=60)
     async_flow: bool = False
 
 @app.post("/api/node/custom")
 def add_custom_node(req: CustomNodeRequest):
     safe_id = _sanitize_session_id(req.session_id)
-    if safe_id not in sessions:
-        raise HTTPException(status_code=404, detail="Session not found.")
-    
-    state = sessions[safe_id]
-    clean_node_id = re.sub(r'[^a-zA-Z0-9_]', '_', req.id)
-    if any(n.id == clean_node_id for n in state.nodes):
-        raise HTTPException(status_code=400, detail="Node ID already exists.")
-    
-    new_node = Node(
-        id=clean_node_id,
-        label=req.label,
-        tier=req.tier,
-        state_type=req.state_type,
-        latency_ms=req.latency_ms,
-        description=req.description
-    )
-    state.nodes.append(new_node)
-    state.version += 1
-    _save_session_to_disk(state)
-    return state.model_dump()
+    with _get_session_lock(safe_id):
+        if safe_id not in sessions:
+            raise HTTPException(status_code=404, detail="Session not found.")
+
+        state = sessions[safe_id]
+        clean_node_id = re.sub(r'[^a-zA-Z0-9_]', '_', req.id)
+        if any(n.id == clean_node_id for n in state.nodes):
+            raise HTTPException(status_code=400, detail="Node ID already exists.")
+
+        new_node = Node(
+            id=clean_node_id,
+            label=req.label,
+            tier=req.tier,
+            state_type=req.state_type,
+            latency_ms=req.latency_ms,
+            description=req.description
+        )
+        state.nodes.append(new_node)
+        state.version += 1
+        _save_session_to_disk(state)
+        return state.model_dump()
 
 @app.post("/api/edge/custom")
 def add_custom_edge(req: CustomEdgeRequest):
     safe_id = _sanitize_session_id(req.session_id)
-    if safe_id not in sessions:
-        raise HTTPException(status_code=404, detail="Session not found.")
-    
-    state = sessions[safe_id]
-    node_ids = {n.id for n in state.nodes}
-    if req.source not in node_ids or req.target not in node_ids:
-        raise HTTPException(status_code=400, detail="Source or target node not found.")
-    
-    new_edge = Edge(
-        source=req.source,
-        target=req.target,
-        protocol=req.protocol,
-        label=req.label,
-        async_flow=req.async_flow
-    )
-    state.edges.append(new_edge)
-    state.version += 1
-    _save_session_to_disk(state)
-    return state.model_dump()
+    with _get_session_lock(safe_id):
+        if safe_id not in sessions:
+            raise HTTPException(status_code=404, detail="Session not found.")
+
+        state = sessions[safe_id]
+        node_ids = {n.id for n in state.nodes}
+        if req.source not in node_ids or req.target not in node_ids:
+            raise HTTPException(status_code=400, detail="Source or target node not found.")
+
+        new_edge = Edge(
+            source=req.source,
+            target=req.target,
+            protocol=req.protocol,
+            label=req.label,
+            async_flow=req.async_flow
+        )
+        state.edges.append(new_edge)
+        state.version += 1
+        _save_session_to_disk(state)
+        return state.model_dump()
 
 @app.post("/api/export")
 def export_code(req: ExportRequest):

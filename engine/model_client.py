@@ -10,12 +10,36 @@ import re
 import json
 import logging
 import requests
+from urllib.parse import urlparse
 from typing import Dict, Any, Optional, List
 from .topology import BlueprintState, Node, Edge, Invariant, ProbeFork, ProbeOption
 from .domain_knowledge import DomainKnowledge
 from .hardware import HardwareSpecProfiler
 
 logger = logging.getLogger("gestalt.model_client")
+
+ALLOWED_PROVIDERS = {"auto", "ollama", "lmstudio", "openrouter", "openai", "heuristic"}
+LOCAL_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+ALLOWED_CLOUD_HOSTS = {"api.openai.com", "openrouter.ai"}
+
+
+def validate_endpoint_url(endpoint: str, allow_cloud: bool = False) -> str:
+    """Validates an LLM endpoint URL to prevent SSRF and unsupported schemes."""
+    raw = (endpoint or "").strip().rstrip("/")
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Endpoint must use http or https scheme.")
+    if parsed.username or parsed.password:
+        raise ValueError("Endpoint must not contain embedded credentials.")
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError("Endpoint must include a valid hostname.")
+    if host in LOCAL_LOOPBACK_HOSTS:
+        return raw
+    if allow_cloud and parsed.scheme == "https" and host in ALLOWED_CLOUD_HOSTS:
+        return raw
+    raise ValueError(f"Endpoint host '{host}' is restricted by SSRF policy (loopback only).")
+
 
 class ModelClient:
     def __init__(
@@ -25,8 +49,8 @@ class ModelClient:
         model_name: str = "llama3.2:latest",
         api_key: Optional[str] = None
     ):
-        self.provider = provider
-        self.endpoint = endpoint.rstrip("/")
+        self.provider = provider if provider in ALLOWED_PROVIDERS else "auto"
+        self.endpoint = validate_endpoint_url(endpoint, allow_cloud=True)
         self.model_name = model_name
         self.api_key = api_key or os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
 
@@ -52,16 +76,17 @@ class ModelClient:
             candidates = ["http://127.0.0.1:11434", self.endpoint] if "127.0.0.1" not in self.endpoint else [self.endpoint]
             for host in candidates:
                 try:
-                    r = requests.get(f"{host}/api/tags", timeout=1.2)
+                    safe_host = validate_endpoint_url(host, allow_cloud=False)
+                    r = requests.get(f"{safe_host}/api/tags", timeout=1.2, allow_redirects=False)
                     if r.status_code == 200:
                         data = r.json()
-                        models = [m.get("name") for m in data.get("models", [])]
+                        models = [m.get("name") for m in data.get("models", []) if m.get("name")]
                         active_model = self._resolve_model_name(self.model_name, models)
-                        self.endpoint = host
+                        self.endpoint = safe_host
                         return {
                             "status": "connected",
                             "provider": "ollama",
-                            "endpoint": host,
+                            "endpoint": safe_host,
                             "available_models": models,
                             "active_model": active_model,
                             "latency_ms": int(r.elapsed.total_seconds() * 1000),
@@ -72,17 +97,21 @@ class ModelClient:
 
         # 2. Test Local LM Studio / OpenAI-compatible local server (Default port 1234)
         if self.provider in ["auto", "lmstudio"]:
-            for lm_host in ["http://127.0.0.1:1234", "http://localhost:1234"]:
+            lm_candidates = ["http://127.0.0.1:1234", "http://localhost:1234"]
+            if self.provider == "lmstudio" and self.endpoint not in lm_candidates:
+                lm_candidates.insert(0, self.endpoint)
+            for lm_host in lm_candidates:
                 try:
-                    r = requests.get(f"{lm_host}/v1/models", timeout=1.0)
+                    safe_lm_host = validate_endpoint_url(lm_host, allow_cloud=False)
+                    r = requests.get(f"{safe_lm_host}/v1/models", timeout=1.0, allow_redirects=False)
                     if r.status_code == 200:
                         data = r.json()
-                        models = [m.get("id") for m in data.get("data", [])]
+                        models = [m.get("id") for m in data.get("data", []) if m.get("id")]
                         active_model = self.model_name if self.model_name in models else (models[0] if models else "local-model")
                         return {
                             "status": "connected",
                             "provider": "lmstudio",
-                            "endpoint": lm_host,
+                            "endpoint": safe_lm_host,
                             "available_models": models,
                             "active_model": active_model,
                             "latency_ms": int(r.elapsed.total_seconds() * 1000),
@@ -94,14 +123,21 @@ class ModelClient:
         # 3. Optional Cloud Fallback (OpenRouter / OpenAI) - only if key configured
         cloud_key = self.api_key or os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
         if self.provider in ["openrouter", "openai"] or (self.provider == "auto" and cloud_key):
-            target_endpoint = "https://openrouter.ai/api/v1" if (self.provider == "openrouter" or "OPENROUTER_API_KEY" in os.environ) else "https://api.openai.com/v1"
+            is_openrouter = self.provider == "openrouter" or (self.provider == "auto" and "OPENROUTER_API_KEY" in os.environ)
+            target_endpoint = "https://openrouter.ai/api/v1" if is_openrouter else "https://api.openai.com/v1"
             if cloud_key:
+                cloud_models = (
+                    ["deepseek/deepseek-v4-pro", "meta-llama/llama-4-maverick", "gpt-6.2-sol"]
+                    if is_openrouter
+                    else ["gpt-6.2-sol", "gpt-6-luna", "gpt-6.3-astra"]
+                )
+                default_cloud_model = cloud_models[0]
                 return {
                     "status": "connected",
-                    "provider": "openrouter" if "openrouter" in target_endpoint else "openai",
+                    "provider": "openrouter" if is_openrouter else "openai",
                     "endpoint": target_endpoint,
-                    "available_models": ["deepseek/deepseek-chat", "meta-llama/llama-3.3-70b-instruct", "gpt-4o-mini"],
-                    "active_model": self.model_name if self.model_name != "llama3.2:latest" else "deepseek/deepseek-chat",
+                    "available_models": cloud_models,
+                    "active_model": self.model_name if self.model_name != "llama3.2:latest" else default_cloud_model,
                     "latency_ms": 150,
                     "is_local": False
                 }
@@ -474,7 +510,8 @@ class ModelClient:
 
         # 1. Ollama Native API (Local - Zero Key)
         if provider == "ollama":
-            url = f"{health_info.get('endpoint', self.endpoint)}/api/generate"
+            safe_base = validate_endpoint_url(health_info.get("endpoint", self.endpoint), allow_cloud=False)
+            url = f"{safe_base}/api/generate"
             payload = {
                 "model": active_model,
                 "prompt": f"{system_prompt}\n\n{user_content}\n\nJSON:",
@@ -482,20 +519,20 @@ class ModelClient:
                 "format": "json",
                 "options": {"temperature": 0.2}
             }
-            res = requests.post(url, json=payload, timeout=timeout)
+            res = requests.post(url, json=payload, timeout=timeout, allow_redirects=False)
             if res.status_code == 200:
                 return res.json().get("response")
 
         # 2. LM Studio / OpenAI-Compatible (Local or Cloud)
         elif provider in ["lmstudio", "openai", "openrouter"]:
-            base_url = health_info.get("endpoint", "http://localhost:1234")
-            url = f"{base_url}/chat/completions" if not base_url.endswith("/chat/completions") else base_url
-            if not url.startswith("http"):
-                url = f"http://{url}"
+            allow_cloud = provider in ["openai", "openrouter"]
+            raw_base = health_info.get("endpoint", "http://localhost:1234")
+            safe_base = validate_endpoint_url(raw_base, allow_cloud=allow_cloud)
+            url = f"{safe_base}/chat/completions" if not safe_base.endswith("/chat/completions") else safe_base
 
             headers = {"Content-Type": "application/json"}
             cloud_key = self.api_key or os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
-            if cloud_key:
+            if cloud_key and allow_cloud:
                 headers["Authorization"] = f"Bearer {cloud_key}"
 
             payload = {
@@ -507,7 +544,7 @@ class ModelClient:
                 "temperature": 0.2,
                 "response_format": {"type": "json_object"}
             }
-            res = requests.post(url, headers=headers, json=payload, timeout=timeout)
+            res = requests.post(url, headers=headers, json=payload, timeout=timeout, allow_redirects=False)
             if res.status_code == 200:
                 return res.json()["choices"][0]["message"]["content"]
 

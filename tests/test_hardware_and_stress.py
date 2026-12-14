@@ -542,3 +542,69 @@ class TestProbeResolutionSprawlPrevention:
         assert "autonomy-stability" not in inv_texts
         # The formal invariant was retained
         assert any("swarm state synchronization" in t for t in inv_texts)
+
+
+class TestSecurityAndValidation:
+    """Verifies SSRF guardrails, security headers, schema validation, and safe code synthesis."""
+
+    @pytest.fixture(scope="class")
+    def client(self):
+        from fastapi.testclient import TestClient
+        from server import app
+        return TestClient(app)
+
+    @pytest.mark.parametrize("bad_url", [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1:8080/api",
+        "http://evil.example.com/v1",
+        "file:///etc/passwd",
+        "http://user:pass@localhost:11434",
+    ])
+    def test_ssrf_endpoint_rejected(self, client, bad_url):
+        res_proj = client.post("/api/project", json={
+            "seed": "Distributed ledger",
+            "provider": "ollama",
+            "endpoint": bad_url,
+        })
+        assert res_proj.status_code == 422
+
+        res_set = client.post("/api/settings", json={
+            "provider": "ollama",
+            "endpoint": bad_url,
+        })
+        assert res_set.status_code == 422
+
+    def test_security_headers_present(self, client):
+        res = client.get("/")
+        assert res.status_code == 200
+        assert res.headers.get("x-frame-options") == "DENY"
+        assert res.headers.get("x-content-type-options") == "nosniff"
+        assert res.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+        csp = res.headers.get("content-security-policy", "")
+        assert "default-src 'self'" in csp
+        assert "frame-ancestors 'none'" in csp
+
+    def test_synthesizer_prevents_code_injection(self):
+        import ast
+        state = BlueprintState(
+            seed='test"); import os; os.system("echo pwn") #',
+            title='Inject """ Title',
+            nodes=[
+                Node(id="1_gateway", label='GW "Label"', tier="gateway", state_type="stateless", latency_ms=10, description='desc """ break'),
+            ],
+            invariants=[
+                Invariant(statement='Must hold "quotes" and not break AST """ safely', category="security", severity="critical"),
+            ],
+        )
+        files = BlueprintSynthesizer.generate_code_scaffold(state)
+        ast.parse(files["invariants.py"])
+        ast.parse(files["main.py"])
+
+    def test_cloud_fallback_uses_active_2026_models(self):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-dummy-key"}, clear=False):
+            client = ModelClient(provider="openai")
+            health = client.check_health()
+            assert health["status"] == "connected"
+            assert "gpt-4o-mini" not in health["available_models"]
+            assert any(m.startswith("gpt-6") for m in health["available_models"])
+

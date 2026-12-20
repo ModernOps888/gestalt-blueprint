@@ -1,5 +1,9 @@
 # GESTALT v1.0.1 // Cognitive Topology & Socratic Blueprint Extractor
 
+> **Status: Archived.** This repository is kept read-only for reference. It is no longer being updated, and issues and pull requests are not being monitored. No security fixes are planned, so please review the code yourself before running it. You are welcome to fork it.
+>
+> **Scope note:** The VRAM model-fit check is a rough estimate based on the parameter count found in a model's name. It does not read model files, so treat its output as a guide only.
+
 [![Version](https://img.shields.io/badge/version-v1.0.1-06b6d4.svg)](https://github.com/ModernOps888/gestalt-blueprint/releases/tag/v1.0.1)
 [![Python](https://img.shields.io/badge/python-3.12+-3b82f6.svg)](https://www.python.org/downloads/)
 [![FastAPI](https://img.shields.io/badge/framework-FastAPI-10b981.svg)](https://fastapi.tiangolo.com/)
